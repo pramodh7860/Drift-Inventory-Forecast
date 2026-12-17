@@ -1,0 +1,24 @@
+# Python environments and generated files
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Local editor settings
+.vscode/
+
+# M5 source data and generated prepared samples
+m5/
+m5-forecasting-accuracy/
+data/*.csv
+data/*.tsv
+
+# Local Hive/Hadoop state and logs
+metastore_db/
+derby.log
+nohup.out
+*.log
+hive_sql.b64

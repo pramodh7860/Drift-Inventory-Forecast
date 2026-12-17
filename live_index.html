@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Drift-Aware Inventory Forecast: live demo</title>
+<style>
+:root{--bg:#0f1420;--card:#171e2e;--ink:#e8ecf5;--mut:#8b95ab;--line:#2a3550;
+--static:#f0654d;--periodic:#e0b341;--detect:#3fc59b;--act:#9db4ff}
+@media (prefers-color-scheme:light){:root{--bg:#f4f6fb;--card:#fff;--ink:#1b2236;--mut:#5d6882;--line:#d9dfec;
+--static:#d8432b;--periodic:#b88a12;--detect:#168a68;--act:#3a5bd9}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 system-ui,Segoe UI,Roboto,sans-serif}
+header{padding:14px 20px;border-bottom:1px solid var(--line);display:flex;flex-wrap:wrap;gap:10px 24px;align-items:baseline}
+h1{font-size:18px;margin:0}header span{color:var(--mut)}
+main{padding:16px 20px;display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));max-width:1500px;margin:auto}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 14px}
+.card h2{font-size:13px;margin:0 0 8px;color:var(--mut);font-weight:600;text-transform:uppercase;letter-spacing:.04em}
+.wide{grid-column:1/-1}
+.eng{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px}
+.e{border-left:4px solid var(--c);padding-left:10px}.e b{font-size:15px}.e .big{font-size:26px;font-weight:700}
+.e small{color:var(--mut);display:block}
+.quality{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:12px}
+.q{border-top:3px solid var(--c);padding-top:8px}.q h3{margin:0 0 8px;font-size:14px}
+.matrix{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-bottom:10px}
+.cell{border:1px solid var(--line);border-radius:6px;padding:7px 9px;background:rgba(255,255,255,.025)}
+.cell b{display:block;font-size:19px;line-height:1.1}.cell small{color:var(--mut)}
+.cell.tp{border-color:var(--detect)}.cell.tn{border-color:var(--act)}.cell.fp{border-color:var(--static)}
+.metrics{display:grid;grid-template-columns:repeat(4,1fr);gap:6px}.metric{text-align:center}
+.metric b{display:block;font-size:16px}.metric small{color:var(--mut);font-size:10px;text-transform:uppercase;letter-spacing:.04em}
+.definition{color:var(--mut);font-size:12px;margin:0 0 10px}
+canvas{width:100%;height:230px;display:block}
+.ctl{display:flex;flex-wrap:wrap;gap:10px 18px;align-items:center}
+button{background:var(--act);color:#fff;border:0;border-radius:7px;padding:7px 13px;font:inherit;cursor:pointer}
+button.alt{background:transparent;color:var(--ink);border:1px solid var(--line)}
+button.warn{background:var(--static)}
+label{color:var(--mut)}input[type=range]{vertical-align:middle}
+#log{height:150px;overflow:auto;font:12px/1.5 ui-monospace,Consolas,monospace;color:var(--mut)}
+#log div{border-bottom:1px solid var(--line);padding:1px 0}
+.badge{display:inline-block;padding:2px 9px;border-radius:99px;font-size:12px;background:var(--line)}
+.badge.on{background:var(--static);color:#fff}
+.leg i{display:inline-block;width:10px;height:10px;border-radius:2px;margin:0 4px 0 12px}
+</style></head><body>
+<header><h1>Drift-Aware Inventory Forecast: live demo</h1>
+<span id="src">connecting…</span><span>Day <b id="day">–</b></span>
+<span id="drift" class="badge">no drift</span></header>
+<main>
+<section class="card wide"><h2>Strategies (cost = 4 × stock-out units + 1 × excess units, divided by units sold: lower is better)</h2>
+<div class="eng" id="engs"></div></section>
+
+<section class="card wide"><h2>Decision quality <span class="badge">cumulative · current run</span></h2>
+<p class="definition">Positive = actual or predicted demand exceeds available stock (the prior 7-day demand baseline). Counts are per item-day; “–” means the denominator is zero.</p>
+<div class="quality" id="quality"></div></section>
+
+<section class="card wide"><h2>Controls</h2><div class="ctl">
+<label>Drift size ×<b id="fv">2.0</b> <input id="factor" type="range" min="0.4" max="3" step="0.1" value="2"></label>
+<label><input id="pattern" type="checkbox" checked> new weekly pattern</label>
+<button class="warn" id="inject">Inject drift</button><button class="alt" id="clear">Remove drift</button>
+<button class="alt" id="pause">Pause</button>
+<label>Speed <input id="speed" type="range" min="0.03" max="1" step="0.01" value="0.25"></label>
+<label>Stock-out cost <input id="cu" type="number" value="4" min="1" max="20" step="1" style="width:54px"></label>
+<button class="alt" id="reset">Reset</button></div></section>
+
+<section class="card"><h2>Rolling 14-day cost per unit sold <span class="leg"><i style="background:var(--static)"></i>static<i style="background:var(--periodic)"></i>periodic<i style="background:var(--detect)"></i>drift-triggered</span></h2><canvas id="c1"></canvas></section>
+<section class="card"><h2>Busiest item: actual vs. stock level set by each strategy</h2><canvas id="c2"></canvas></section>
+<section class="card"><h2>Drift detector (Page-Hinkley score vs. alarm level)</h2><canvas id="c3"></canvas></section>
+<section class="card"><h2>Event log</h2><div id="log"></div></section>
+</main>
+<script>
+const COL={static:'--static',periodic:'--periodic',detect:'--detect'};
+const NAME={static:'Static (never retrain)',periodic:'Periodic retraining',detect:'Drift-triggered retraining'};
+const css=n=>getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+let cfg={},H=[],driftStart=null,retr={static:[],periodic:[],detect:[]};
+const $=id=>document.getElementById(id);
+$('engs').innerHTML=Object.keys(NAME).map(k=>`<div class="e" style="--c:var(${COL[k]})"><b>${NAME[k]}</b>
+<div class="big" id="${k}-cum">–</div><small id="${k}-s1"></small><small id="${k}-s2"></small></div>`).join('');
+$('quality').innerHTML=Object.keys(NAME).map(k=>`<article class="q" style="--c:var(${COL[k]})"><h3>${NAME[k]}</h3>
+<div class="matrix">
+<div class="cell tp"><b id="${k}-tp">–</b><small>TP · risk caught</small></div>
+<div class="cell fn"><b id="${k}-fn">–</b><small>FN · missed risk</small></div>
+<div class="cell fp"><b id="${k}-fp">–</b><small>FP · false alarm</small></div>
+<div class="cell tn"><b id="${k}-tn">–</b><small>TN · safe call</small></div>
+</div><div class="metrics">
+<div class="metric"><b id="${k}-acc">–</b><small>accuracy</small></div>
+<div class="metric"><b id="${k}-pre">–</b><small>precision</small></div>
+<div class="metric"><b id="${k}-rec">–</b><small>recall</small></div>
+<div class="metric"><b id="${k}-f1">–</b><small>F1</small></div>
+</div></article>`).join('');
+
+function line(cv,series,opts={}){
+  const dpr=devicePixelRatio||1,w=cv.clientWidth,h=cv.clientHeight;cv.width=w*dpr;cv.height=h*dpr;
+  const g=cv.getContext('2d');g.scale(dpr,dpr);g.clearRect(0,0,w,h);
+  const n=Math.max(...series.map(s=>s.v.length),2),L=40,B=18,T=6,R=6;
+  let lo=Infinity,hi=-Infinity;series.forEach(s=>s.v.forEach(x=>{if(x!=null){lo=Math.min(lo,x);hi=Math.max(hi,x)}}));
+  (opts.hl||[]).forEach(x=>{hi=Math.max(hi,x)});if(opts.zero)lo=0;if(!isFinite(lo)){lo=0;hi=1}if(hi-lo<1e-6)hi=lo+1;
+  const X=i=>L+(w-L-R)*i/(n-1),Y=v=>T+(h-T-B)*(1-(v-lo)/(hi-lo));
+  g.strokeStyle=css('--line');g.fillStyle=css('--mut');g.font='11px system-ui';g.lineWidth=1;
+  for(let k=0;k<=4;k++){const v=lo+(hi-lo)*k/4,y=Y(v);g.beginPath();g.moveTo(L,y);g.lineTo(w-R,y);g.stroke();g.fillText(v.toFixed(hi>20?0:2),2,y+3)}
+  if(opts.shade!=null&&opts.shade<n){g.fillStyle='rgba(240,101,77,.12)';g.fillRect(X(opts.shade),T,w-R-X(opts.shade),h-T-B)}
+  (opts.hl||[]).forEach(x=>{g.strokeStyle=css('--mut');g.setLineDash([5,4]);g.beginPath();g.moveTo(L,Y(x));g.lineTo(w-R,Y(x));g.stroke();g.setLineDash([])});
+  series.forEach(s=>{g.strokeStyle=css(s.c);g.lineWidth=s.w||1.8;g.beginPath();let st=false;
+    s.v.forEach((v,i)=>{if(v==null){st=false;return}st?g.lineTo(X(i),Y(v)):g.moveTo(X(i),Y(v));st=true});g.stroke();
+    if(s.dots)s.dots.forEach(i=>{if(i<n){g.fillStyle=css(s.c);g.beginPath();g.arc(X(i),Y(s.v[i]??lo),3.2,0,7);g.fill()}})});
+  if(opts.xl){g.fillStyle=css('--mut');g.fillText(opts.xl[0],L,h-3);g.textAlign='right';g.fillText(opts.xl[1],w-R,h-3);g.textAlign='left'}
+}
+function draw(){
+  const N=Math.min(H.length,260),V=H.slice(-N),off=H.length-N;
+  const mk=k=>V.map(p=>p.eng[k].roll);
+  const shade=driftStart!=null?Math.max(driftStart-off,0):null;
+  line($('c1'),['static','periodic','detect'].map(k=>({v:mk(k),c:COL[k],dots:retr[k].map(t=>t-H[0].t-off).filter(i=>i>=0&&i<N)})),{zero:true,shade,xl:[`day ${V[0]?.t??''}`,`day ${V.at(-1)?.t??''}`]});
+  line($('c2'),[{v:V.map(p=>p.item.y),c:'--ink',w:1},...['static','periodic','detect'].map(k=>({v:V.map(p=>p.item[k]),c:COL[k],w:1.5}))],{zero:true,shade});
+  line($('c3'),[{v:V.map(p=>p.eng.detect.ph),c:'--detect'}],{zero:true,hl:[cfg.lam||.6],shade});
+}
+function render(p){
+  $('day').textContent=p.t;const b=$('drift');b.textContent=p.drift?`drift ×${p.factor}`:'no drift';b.className='badge'+(p.drift?' on':'');
+  for(const k in NAME){const e=p.eng[k];
+    $(k+'-cum').textContent=e.cum==null?'–':e.cum.toFixed(2);
+    $(k+'-s1').textContent=`last 14 days: ${e.roll==null?'–':e.roll.toFixed(2)} · stock-outs ${(100*e.so).toFixed(0)}% of item-days`;
+    $(k+'-s2').textContent=`retrains: ${e.retrains}`+(k==='detect'&&!e.armed?' · detector warming up':'')+(k==='static'?' · training cost 0':'');
+    const q=e.confusion||{};['tp','tn','fp','fn'].forEach(x=>$(k+'-'+x).textContent=q[x]??'–');
+    [['acc','accuracy'],['pre','precision'],['rec','recall'],['f1','f1']].forEach(([id,key])=>{
+      $(k+'-'+id).textContent=q[key]==null?'–':(100*q[key]).toFixed(1)+'%';
+    });}
+  $('pause').textContent=p.paused?'Resume':'Pause';
+}
+const es=new EventSource('/events');
+es.addEventListener('cfg',ev=>{cfg=JSON.parse(ev.data);H=[];driftStart=null;retr={static:[],periodic:[],detect:[]};$('log').innerHTML='';
+  $('src').textContent=`${cfg.source} · ${cfg.items} items · ${cfg.scale_free?'scale-free':'raw'} features · ${cfg.window}-day retraining window`;$('cu').value=cfg.cu});
+let dirty=false;
+es.onmessage=ev=>{const p=JSON.parse(ev.data);H.push(p);
+  if(p.drift&&driftStart==null)driftStart=H.length-1;if(!p.drift)driftStart=null;
+  for(const k in retr)if(p.eng[k].retrained>0)retr[k].push(p.t);
+  p.log.forEach(m=>{const d=document.createElement('div');d.textContent=m;$('log').prepend(d)});
+  render(p);dirty=true;$('speed').value=p.delay};
+setInterval(()=>{if(dirty&&H.length){draw();dirty=false}},120);
+const post=(u,b)=>fetch(u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b||{})});
+$('factor').oninput=e=>$('fv').textContent=(+e.target.value).toFixed(1);
+$('inject').onclick=()=>post('/api/drift',{factor:+$('factor').value,pattern:$('pattern').checked});
+$('clear').onclick=()=>post('/api/drift/off');
+$('pause').onclick=()=>post('/api/pause',{paused:$('pause').textContent==='Pause'});
+$('speed').onchange=e=>post('/api/speed',{delay:+e.target.value});
+$('reset').onclick=()=>post('/api/reset',{cu:+$('cu').value});
+addEventListener('resize',()=>{dirty=true});
+</script></body></html>
